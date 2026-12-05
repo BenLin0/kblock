@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+windows/bin/
+windows/obj/
+windows/publish/
