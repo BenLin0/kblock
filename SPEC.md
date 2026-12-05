@@ -7,7 +7,7 @@ is cleaning the keyboard, or letting a child or pet near a laptop without it
 typing.
 
 This document describes the behaviour of the reference implementation
-(`~/.local/bin/kblock`, Python 3 + `python-evdev`) in enough detail to rebuild it
+(`examples/python/kblock`, Python 3 + `python-evdev`) in enough detail to rebuild it
 in any language (C, C#, Go, Rust, Python, …). Section numbers in the form
 **[R-n]** are requirements; a conforming implementation must meet all of them.
 

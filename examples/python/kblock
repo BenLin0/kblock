@@ -1,0 +1,165 @@
+#!/usr/bin/python3
+"""Lock/unlock all keyboards with Ctrl+K (either Ctrl). Mouse keeps working.
+
+Run once; it starts locked (or unlocked with --unlocked, as used at login)
+and stays running. Each Ctrl+K toggles the lock.
+Grabs and releases only happen once every key is up, so the desktop never
+sees a press without its release (a "stuck" key that also disables the
+touchpad via libinput's disable-while-typing).
+
+Held keys are read from the kernel (EVIOCGKEY) instead of being counted from
+events. The laptop keyboard sometimes loses key releases, so the kernel keeps
+a key "down" forever (seen 2026-11-01: Q and Backslash). Keys held longer than
+STALE_SECONDS are ignored when waiting for all keys to be up.
+
+Emergency exit: the "Unlock keyboard" app (mouse-clickable) stops kblock.
+Log: ~/.cache/kblock.log
+"""
+import fcntl
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+import evdev
+from evdev import ecodes as e
+
+CTRL = {e.KEY_LEFTCTRL, e.KEY_RIGHTCTRL}
+RESCAN_SECONDS = 2  # pick up keyboards that reappear after suspend or replug
+STALE_SECONDS = 3   # a key "held" longer than this is a lost release, not a real press
+LOG = os.path.expanduser("~/.cache/kblock.log")
+
+
+def log(msg):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
+    print(line, flush=True)
+    try:
+        with open(LOG, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def notify(msg):
+    log(msg)
+    try:
+        subprocess.run(["notify-send", "-t", "2000", "-i", "input-keyboard", "kblock", msg],
+                       stderr=subprocess.DEVNULL, check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        log("notify-send timed out")
+
+
+def single_instance():
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "kblock.lock")
+    lock = open(path, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("kblock is already running — press Ctrl+K to toggle.")
+    return lock
+
+
+def main():
+    lock_file = single_instance()  # held open for the life of the process
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+
+    sel = selectors.DefaultSelector()
+    keyboards = {}   # path -> InputDevice
+    grabbed = set()  # paths we currently hold a grab on
+    locked = False   # becomes True once the launching Enter is released
+    pending = "--unlocked" not in sys.argv  # toggle as soon as all keys are up
+    down_since = {}  # key -> monotonic time it was first seen down
+
+    def drop(path, why):
+        log(f"dropped {path}: {why}")
+        dev = keyboards.pop(path)
+        grabbed.discard(path)
+        sel.unregister(dev)
+        try:
+            dev.close()  # closing also releases any grab
+        except OSError:
+            pass
+
+    def set_grab(dev, grab):
+        if (dev.path in grabbed) == grab:
+            return
+        try:
+            dev.grab() if grab else dev.ungrab()
+        except OSError as err:
+            drop(dev.path, f"{'grab' if grab else 'ungrab'} failed: {err}")
+            return
+        grabbed.add(dev.path) if grab else grabbed.discard(dev.path)
+
+    def add_new_keyboards():
+        for path in evdev.list_devices():
+            if path in keyboards:
+                continue
+            try:
+                dev = evdev.InputDevice(path)
+            except OSError:
+                continue
+            if e.KEY_A not in dev.capabilities().get(e.EV_KEY, []):
+                dev.close()
+                continue
+            keyboards[path] = dev
+            sel.register(dev, selectors.EVENT_READ)
+            log(f"keyboard {path} ({dev.name})")
+            set_grab(dev, locked)
+
+    def keys_down():
+        down = set()
+        for path, dev in list(keyboards.items()):
+            try:
+                down.update(dev.active_keys())
+            except OSError as err:
+                drop(path, f"read keys failed: {err}")
+        return down
+
+    log("started")
+    add_new_keyboards()
+    ctrl_down = False
+    try:
+        while True:
+            # Ctrl+K comes from the event stream, so a quick tap that is fully
+            # released before we look at key state is still seen.
+            for key, _ in sel.select(timeout=RESCAN_SECONDS):
+                dev = key.fileobj
+                try:
+                    for ev in dev.read():
+                        if ev.type != e.EV_KEY:
+                            continue
+                        if ev.code in CTRL:
+                            ctrl_down = ev.value != 0
+                        elif ev.code == e.KEY_K and ev.value == 1 and ctrl_down:
+                            pending = True
+                except BlockingIOError:
+                    pass
+                except OSError as err:  # device went away (suspend, unplug)
+                    drop(dev.path, f"read failed: {err}")
+            down = keys_down()
+            ctrl_down = bool(down & CTRL)  # resync with the kernel after each batch
+            now = time.monotonic()
+            down_since = {k: down_since.get(k, now) for k in down}
+            live = {k for k, t in down_since.items() if now - t < STALE_SECONDS}
+            if pending and not live:
+                if down:
+                    log(f"ignoring stuck keys {sorted(str(e.KEY.get(k, k)) for k in down)}")
+                pending = False
+                locked = not locked
+                for dev in list(keyboards.values()):
+                    set_grab(dev, locked)
+                notify("Keyboard locked — Ctrl+K to unlock." if locked
+                       else "Keyboard unlocked — Ctrl+K to lock.")
+            add_new_keyboards()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for dev in list(keyboards.values()):
+            set_grab(dev, False)
+        lock_file.close()
+        log("stopped; keyboard unlocked")
+
+
+main()

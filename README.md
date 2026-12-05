@@ -37,7 +37,7 @@ and optionally `notify-send` (libnotify) for notifications.
 ```bash
 sudo apt install python3-evdev libnotify-bin
 sudo usermod -aG input "$USER"     # read /dev/input/event* without root; log out and back in
-install -m 755 kblock ~/.local/bin/kblock
+install -m 755 examples/python/kblock ~/.local/bin/kblock
 ```
 
 Start it at login (unlocked) — `~/.config/autostart/kblock.desktop`:
@@ -81,7 +81,8 @@ Terminal=false
 
 | Path | Purpose |
 |---|---|
-| `~/.local/bin/kblock` | The program |
+| `examples/python/kblock` | Reference implementation (Python 3 + python-evdev), in this repo |
+| `~/.local/bin/kblock` | The installed program |
 | `~/.cache/kblock.log` | Log, with timestamped lines (also printed to stdout) |
 | `$XDG_RUNTIME_DIR/kblock.lock` | Lock file that keeps only one copy running |
 
@@ -90,3 +91,4 @@ Terminal=false
 [SPEC.md](SPEC.md) is a full specification that doesn't depend on any language:
 requirements, the main loop step by step, exact log messages, acceptance tests,
 and porting notes for Windows and macOS.
+`examples/python/kblock` is the reference implementation it was written from.
