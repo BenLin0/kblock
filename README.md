@@ -8,6 +8,8 @@ gets near the laptop.
 Works on X11 and Wayland, because it uses the kernel's evdev input layer
 instead of the display server.
 
+**Windows:** see [windows/README.md](windows/README.md) for a C# port.
+
 ## Usage
 
 ```bash
